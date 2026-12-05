@@ -89,3 +89,5 @@ An all-time export can become slow and expensive after many years. Monthly video
 ## Local development
 
 Set `SITE_PASSWORD`, `SESSION_SECRET`, and `DEVICE_TOKEN`, then run `node server.js`. Without `BUCKET_NAME`, files go into `data/`. The Pi can only use an HTTPS Railway URL, or `http://localhost:PORT` for local testing. The live capture code requires a Pi camera and is not run on a desktop.
+
+Run the tests with `npm test` (server) and `python3 -m unittest discover -s pi` (Pi agent; no camera needed). GitHub Actions runs both on every pull request.
