@@ -19,14 +19,24 @@ from unittest import mock
 # tests run on any computer; the code under test only calls image.save().
 sys.modules.setdefault("picamera2", types.SimpleNamespace(Picamera2=object))
 fake_pil = types.ModuleType("PIL")
-fake_pil.Image = types.SimpleNamespace(Resampling=types.SimpleNamespace(LANCZOS=1))
+fake_pil.Image = types.SimpleNamespace(
+    Resampling=types.SimpleNamespace(LANCZOS=1),
+    Transpose=types.SimpleNamespace(ROTATE_90="ccw90", ROTATE_180="ccw180", ROTATE_270="ccw270"),
+)
 sys.modules.setdefault("PIL", fake_pil)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 class FakeImage:
+    def __init__(self, turned=None):
+        self.turned = turned
+
+    def transpose(self, method):
+        return FakeImage(method)
+
     def save(self, output, format, quality):
-        output.write(b"\xff\xd8" + f"{format}:{quality}".encode() + b"\xff\xd9")
+        label = f"{format}:{quality}" + (f":{self.turned}" if self.turned else "")
+        output.write(b"\xff\xd8" + label.encode() + b"\xff\xd9")
 
 
 class FakeCamera:
@@ -38,8 +48,8 @@ class FakeCamera:
         return FakeImage()
 
 
-def load_agent(data_dir, url="https://example.test"):
-    env = {"RAILWAY_URL": url, "DEVICE_TOKEN": "device-secret", "OFFICECAM_DATA_DIR": str(data_dir)}
+def load_agent(data_dir, url="https://example.test", rotate="0"):
+    env = {"RAILWAY_URL": url, "DEVICE_TOKEN": "device-secret", "OFFICECAM_DATA_DIR": str(data_dir), "OFFICECAM_ROTATE": rotate}
     with mock.patch.dict(os.environ, env):
         sys.modules.pop("camera_agent", None)
         return importlib.import_module("camera_agent")
@@ -68,6 +78,21 @@ class StartupTest(unittest.TestCase):
             self.assertEqual(load_agent(data, "http://localhost:3000/").BASE_URL, "http://localhost:3000")
 
 
+    def test_refuses_unsupported_rotation(self):
+        with tempfile.TemporaryDirectory() as data, self.assertRaises(SystemExit):
+            load_agent(data, rotate="45")
+
+
+class UprightTest(unittest.TestCase):
+    def test_turns_clockwise_by_setting(self):
+        # Pillow's constants turn counterclockwise, so 90 clockwise is ROTATE_270.
+        expected = {"0": None, "90": "ccw270", "180": "ccw180", "270": "ccw90"}
+        for rotate, method in expected.items():
+            with tempfile.TemporaryDirectory() as data:
+                agent = load_agent(data, rotate=rotate)
+                self.assertEqual(agent.upright(FakeImage()).turned, method, rotate)
+
+
 class CaptureSlotTest(AgentTest):
     slot = datetime(2026, 11, 23, 14, tzinfo=timezone.utc)
 
@@ -78,6 +103,12 @@ class CaptureSlotTest(AgentTest):
         self.assertEqual(photo.read_bytes(), b"\xff\xd8JPEG:85\xff\xd9")
         self.assertEqual(list(self.agent.QUEUE_DIR.glob("*.tmp")), [])
         self.assertEqual(self.agent.LAST_SLOT_FILE.read_text(), self.slot.isoformat())
+
+    def test_saves_hourly_photo_upright(self):
+        agent = load_agent(self.data, rotate="90")
+        agent.capture_slot(FakeCamera(), self.slot)
+        photo = agent.QUEUE_DIR / "2026-11-23T14-00-00Z.jpg"
+        self.assertEqual(photo.read_bytes(), b"\xff\xd8JPEG:85:ccw270\xff\xd9")
 
     def test_keeps_existing_photo_for_slot(self):
         self.queue("2026-11-23T14-00-00Z.jpg")

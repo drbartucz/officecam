@@ -21,9 +21,14 @@ DATA_DIR = Path(os.environ.get("OFFICECAM_DATA_DIR", str(Path.home() / "officeca
 QUEUE_DIR = DATA_DIR / "queue"
 LAST_SLOT_FILE = DATA_DIR / "last-slot.txt"
 LIVE_INTERVAL = float(os.environ.get("LIVE_INTERVAL_SECONDS", "1.5"))
+# Degrees to turn each picture clockwise so it is upright. Use 90 or 270 when
+# the camera is mounted on its side (portrait) and 180 when it is upside down.
+ROTATE = int(os.environ.get("OFFICECAM_ROTATE", "0"))
 
 if not BASE_URL.startswith("https://") and not BASE_URL.startswith("http://localhost:"):
     raise SystemExit("RAILWAY_URL must use HTTPS")
+if ROTATE not in (0, 90, 180, 270):
+    raise SystemExit("OFFICECAM_ROTATE must be 0, 90, 180 or 270")
 
 
 def request(method, route, payload=None, headers=None):
@@ -42,10 +47,18 @@ def jpeg(image, quality):
     return output.getvalue()
 
 
+def upright(image):
+    if ROTATE == 0:
+        return image
+    # Pillow's ROTATE_* constants turn counterclockwise.
+    turn = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
+    return image.transpose(turn[ROTATE])
+
+
 def capture_slot(camera, slot):
     filename = QUEUE_DIR / f"{slot.strftime('%Y-%m-%dT%H-00-00Z')}.jpg"
     if not filename.exists():
-        image = camera.capture_image()
+        image = upright(camera.capture_image())
         temporary = filename.with_suffix(".tmp")
         temporary.write_bytes(jpeg(image, 85))
         temporary.replace(filename)
@@ -113,8 +126,9 @@ def main():
                 next_status = monotonic + 4
             if viewers and monotonic >= next_live:
                 try:
-                    image = camera.capture_image()
-                    image.thumbnail((640, 360), Image.Resampling.LANCZOS)
+                    image = upright(camera.capture_image())
+                    # A square box keeps the long side at 640 in either orientation.
+                    image.thumbnail((640, 640), Image.Resampling.LANCZOS)
                     request("POST", "/api/device/live", jpeg(image, 68), {"Content-Type": "image/jpeg"})
                 except (OSError, urllib.error.URLError, ValueError) as error:
                     logging.warning("Live frame delayed: %s", error)

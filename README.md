@@ -64,7 +64,10 @@ Put these lines in `/etc/officecam.env`:
 ```text
 RAILWAY_URL=https://officecam-web-production.up.railway.app
 DEVICE_TOKEN=THE-SAME-DEVICE-TOKEN-AS-RAILWAY
+OFFICECAM_ROTATE=90
 ```
+
+`OFFICECAM_ROTATE` is how many degrees to turn each picture clockwise so it is upright: `90` for a camera turned on its side clockwise (portrait), `270` if it was turned the other way, `180` if upside down, or `0` for a normal landscape mount. If the picture comes out upside down after a change, switch between `90` and `270` and run `sudo systemctl restart officecam`. The website and time-lapse videos use a portrait (9:16) layout.
 
 Protect the file and install the service:
 
