@@ -106,7 +106,7 @@ async function createVideo(key, photos) {
   const output = path.join(folder, "timelapse.mp4");
   const child = spawn("ffmpeg", [
     "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", "24", "-vcodec", "mjpeg", "-i", "pipe:0",
-    "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+    "-vf", "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2",
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output,
   ], { stdio: ["pipe", "ignore", "pipe"] });
   let errorText = "";
