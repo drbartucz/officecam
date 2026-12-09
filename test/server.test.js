@@ -50,9 +50,10 @@ async function viewerHeaders(base) {
   assert.equal(response.status, 200);
   return { Cookie: response.headers.get("set-cookie").split(";")[0] };
 }
-function currentHour() {
+// The start of the current 5-minute capture slot, as the Pi sends it.
+function currentSlot() {
   const at = new Date();
-  at.setUTCMinutes(0, 0, 0);
+  at.setUTCMinutes(at.getUTCMinutes() - at.getUTCMinutes() % 5, 0, 0);
   return at.toISOString();
 }
 
@@ -86,7 +87,7 @@ test("device endpoints reject a wrong token", async (t) => {
   const wrong = { Authorization: "Bearer not-the-token" };
   assert.equal((await fetch(`${base}/api/device/status`, { headers: wrong })).status, 401);
   assert.equal((await fetch(`${base}/api/device/live`, { method: "POST", headers: wrong, body: tinyJpeg })).status, 401);
-  const photo = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...wrong, "X-Captured-At": currentHour() }, body: tinyJpeg });
+  const photo = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...wrong, "X-Captured-At": currentSlot() }, body: tinyJpeg });
   assert.equal(photo.status, 401);
 });
 
@@ -106,43 +107,65 @@ test("live view asks the Pi to stream and serves its latest frame", async (t) =>
   assert.deepEqual(Buffer.from(await live.arrayBuffer()), tinyJpeg);
 });
 
-test("hourly uploads must be on a UTC hour and a JPEG", async (t) => {
+test("uploads must be on a whole minute and a JPEG", async (t) => {
   const { base } = await startServer(t);
-  const offHour = new Date(currentHour());
-  offHour.setUTCMinutes(30);
+  const offMinute = new Date(currentSlot());
+  offMinute.setUTCSeconds(30);
   const upload = (capturedAt, body) => fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": capturedAt }, body });
-  assert.equal((await upload(offHour.toISOString(), tinyJpeg)).status, 400);
+  assert.equal((await upload(offMinute.toISOString(), tinyJpeg)).status, 400);
   assert.equal((await upload("2019-12-31T23:00:00.000Z", tinyJpeg)).status, 400);
-  assert.equal((await upload(currentHour(), Buffer.from("not a jpeg"))).status, 400);
-  assert.equal((await upload(currentHour(), tinyJpeg)).status, 200);
+  assert.equal((await upload(currentSlot(), Buffer.from("not a jpeg"))).status, 400);
+  assert.equal((await upload(currentSlot(), tinyJpeg)).status, 200);
 });
 
-test("hourly photos are listed, private, and served as time-lapse video", async (t) => {
+test("photos are listed, private, and served as time-lapse video", async (t) => {
   const { base, directory } = await startServer(t);
   const viewer = await viewerHeaders(base);
-  const captureAt = currentHour();
+  const captureAt = currentSlot();
   const upload = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": captureAt }, body: tinyJpeg });
   assert.equal(upload.status, 200);
+  assert.match((await upload.json()).key, /T\d{2}-\d{2}-00Z\.jpg$/);
 
   const month = captureAt.slice(0, 7);
-  const overview = await fetch(`${base}/api/overview`, { headers: viewer });
-  assert.deepEqual((await overview.json()).months, [month]);
-  const photos = await fetch(`${base}/api/photos?month=${month}`, { headers: viewer });
-  const list = (await photos.json()).photos;
+  const overview = await (await fetch(`${base}/api/overview`, { headers: viewer })).json();
+  assert.deepEqual(overview.months, [month]);
+  assert.equal(overview.timeZone, "America/Chicago");
+  assert.equal((await fetch(`${base}/api/photos?period=2026-13`, { headers: viewer })).status, 400);
+  const photos = await fetch(`${base}/api/photos?period=${month}`, { headers: viewer });
+  const data = await photos.json();
+  assert.equal(data.count, 1);
+  assert.equal(data.frames, 1);
+  assert.equal(data.fps, 30);
+  const list = data.photos;
   assert.equal(list.length, 1);
   assert.equal(list[0].at, captureAt);
   assert.equal((await fetch(`${base}/api/photo?key=${encodeURIComponent(list[0].key)}`)).status, 401);
   assert.equal((await fetch(`${base}/api/photo?key=${encodeURIComponent(list[0].key)}`, { headers: viewer })).status, 200);
   assert.equal((await fetch(`${base}/api/photo?key=${encodeURIComponent("../server.js")}`, { headers: viewer })).status, 400);
 
-  const video = await fetch(`${base}/api/video/status?month=${month}`, { headers: viewer });
+  const video = await fetch(`${base}/api/video/status?period=${month}`, { headers: viewer });
   assert.deepEqual((await video.json()).state, "needed");
   const stamp = path.basename(list[0].key, ".jpg");
   const videoFolder = path.join(directory, "videos", month);
   await mkdir(videoFolder, { recursive: true });
   await writeFile(path.join(videoFolder, `${stamp}.mp4`), Buffer.from("abcdef"));
-  const clip = await fetch(`${base}/api/video/file?month=${month}`, { headers: { ...viewer, Range: "bytes=1-3" } });
+  const clip = await fetch(`${base}/api/video/file?period=${month}`, { headers: { ...viewer, Range: "bytes=1-3" } });
   assert.equal(clip.status, 206);
   assert.equal(clip.headers.get("content-range"), "bytes 1-3/6");
   assert.equal(await clip.text(), "bcd");
+});
+
+test("a later upload in the same month shows up without restarting", async (t) => {
+  const { base } = await startServer(t);
+  const viewer = await viewerHeaders(base);
+  const first = new Date(currentSlot());
+  first.setUTCMinutes(first.getUTCMinutes() - 5);
+  const upload = (at) => fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": at }, body: tinyJpeg });
+  assert.equal((await upload(first.toISOString())).status, 200);
+  const period = "all";
+  assert.equal((await (await fetch(`${base}/api/photos?period=${period}`, { headers: viewer })).json()).count, 1);
+  assert.equal((await upload(currentSlot())).status, 200);
+  const data = await (await fetch(`${base}/api/photos?period=${period}`, { headers: viewer })).json();
+  assert.equal(data.count, 2);
+  assert.equal(data.photos.at(-1).at, currentSlot());
 });

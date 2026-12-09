@@ -1,6 +1,6 @@
 # Officecam
 
-A private camera website for a Raspberry Pi and Railway. The Pi saves one JPEG per UTC hour, retries uploads after outages, and sends a small near-live image only while the website is being viewed. Railway keeps the originals in a private Storage Bucket and prepares 24 fps MP4 time-lapses on demand. Every stored photo is one video frame.
+A private camera website for a Raspberry Pi and Railway. The Pi saves a JPEG every 5 minutes, retries uploads after outages, and sends a small near-live image only while the website is being viewed. Railway keeps the originals in a private Storage Bucket and prepares 30 fps MP4 time-lapses on demand. Longer periods use fewer of the photos so every video stays short.
 
 The current website is at [officecam-web-production.up.railway.app](https://officecam-web-production.up.railway.app/). Its password and Pi device token are stored as Railway service variables and are not part of this repository.
 
@@ -67,6 +67,8 @@ DEVICE_TOKEN=THE-SAME-DEVICE-TOKEN-AS-RAILWAY
 OFFICECAM_ROTATE=90
 ```
 
+`OFFICECAM_CAPTURE_MINUTES` (optional, default `5`) sets the minutes between archive photos. It must divide 60, such as `5`, `10`, `15` or `60`.
+
 `OFFICECAM_ROTATE` is how many degrees to turn each picture clockwise so it is upright: `90` for a camera turned on its side clockwise (portrait), `270` if it was turned the other way, `180` if upside down, or `0` for a normal landscape mount. If the picture comes out upside down after a change, switch between `90` and `270` and run `sudo systemctl restart officecam`. The website and time-lapse videos use a portrait (9:16) layout.
 
 Protect the file and install the service:
@@ -79,15 +81,23 @@ sudo systemctl enable --now officecam
 sudo systemctl status officecam
 ```
 
-Check `journalctl -u officecam -f` if the camera does not appear. The Pi stores photos in `~/officecam-data/queue` until Railway confirms each upload, then removes the queued copy. A capture made while Wi-Fi is down will upload when the connection returns. A powered-off Pi cannot take the missed hourly photos.
+Check `journalctl -u officecam -f` if the camera does not appear. The Pi stores photos in `~/officecam-data/queue` until Railway confirms each upload, then removes the queued copy. A capture made while Wi-Fi is down will upload when the connection returns. A powered-off Pi cannot take the photos it missed.
 
 ## Using the website
 
 - **Live view:** the browser requests a new image about every 1.5 seconds. The Pi sends frames only when a viewer is active. Allow a few seconds after opening the page for the first frame.
-- **Hourly photos:** captures use UTC hour slots so daylight-saving changes cannot create duplicate names. The dashboard shows the latest eight photos for the selected period; click one to open the original.
-- **Time-lapse:** choose a month or **All time**, then click **Prepare video**. The first preparation can take a few minutes. The prepared MP4 is cached in the bucket. A new hourly photo makes a new version available on the next request. Each JPEG is exactly one frame at 24 fps.
+- **Photos:** the Pi takes one every 5 minutes, named for its UTC time slot so daylight-saving changes cannot create duplicate names. The dashboard shows the latest eight photos for the selected period; click one to open the original.
+- **Time-lapse:** choose a day from the last week, a month, a year or **All time**, then click **Prepare video**. Videos play at 30 frames per second and use:
 
-An all-time export can become slow and expensive after many years. Monthly videos remain a practical way to watch an indefinitely growing archive. Set a Railway usage alert and back up the bucket regularly if the photos must survive account loss or accidental deletion.
+  | Period | Frames | Length |
+  | --- | --- | --- |
+  | Day (local midnight to midnight) | every photo, 288 a day | about 10 seconds |
+  | Month | the first photo of each hour | about 25 seconds |
+  | Year or all time | the photo nearest local noon each day | about 12 seconds a year |
+
+  Days and "noon" follow `OFFICECAM_TIME_ZONE` on Railway (default `America/Chicago`). A day with no photo within an hour of noon is left out of year videos rather than showing a night frame. The first preparation can take a few minutes. The prepared MP4 is cached in the bucket and rebuilt when the period gains a new frame.
+
+Longer periods only fetch the photos they use, so even an all-time video stays quick to prepare. Set a Railway usage alert and back up the bucket regularly if the photos must survive account loss or accidental deletion.
 
 ## Local development
 

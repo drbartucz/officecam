@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 let liveTimer;
 let overviewTimer;
 let videoTimer;
-let currentMonth = "";
+let currentPeriod = "";
 let seenPhotoAt = null;
 let photos = [];
 
@@ -49,34 +49,55 @@ async function updateLive() {
     $("live-placeholder").classList.remove("hidden");
   }
 }
+// The last week of days (in the camera's time zone), then months, years and all time.
+function periodOptions(months, timeZone) {
+  if (!months.length) return { html: '<option value="">No photos yet</option>', values: [] };
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const date = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) - i, 12));
+    const label = i === 0 ? "Today" : i === 1 ? "Yesterday" : new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }).format(date);
+    days.push([date.toISOString().slice(0, 10), label]);
+  }
+  const monthItems = months.map((month) => [month, new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}-01T12:00:00Z`))]);
+  const years = [...new Set(months.map((month) => month.slice(0, 4)))].map((year) => [year, year]);
+  const group = (label, items) => `<optgroup label="${label}">${items.map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</optgroup>`;
+  const html = group("Days · every photo", days) + group("Months · one photo an hour", monthItems) + group("Years · one photo a day", years) + '<option value="all">All time · one photo a day</option>';
+  return { html, values: [...days, ...monthItems, ...years].map(([value]) => value).concat("all") };
+}
+function periodLabel(value) {
+  const option = $("period-select").selectedOptions[0];
+  return option ? option.textContent : value;
+}
 async function updateOverview() {
   try {
     const data = await api("/api/overview");
-    const previous = $("month-select").value;
-    const options = data.months.map((month) => `<option value="${month}">${new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}-01T12:00:00Z`))}</option>`).join("");
-    $("month-select").innerHTML = data.months.length ? `<option value="all">All time</option>${options}` : `<option value="">No photos yet</option>`;
-    $("month-select").value = data.months.includes(previous) || previous === "all" ? previous : data.months[0] || "";
+    const select = $("period-select");
+    const previous = select.value;
+    const periods = periodOptions(data.months, data.timeZone);
+    select.innerHTML = periods.html;
+    select.value = periods.values.includes(previous) ? previous : periods.values[0] || "";
     const archiveChanged = data.lastPhotoAt && data.lastPhotoAt !== seenPhotoAt;
     seenPhotoAt = data.lastPhotoAt;
-    if ($("month-select").value !== currentMonth || archiveChanged) await selectMonth();
+    if (select.value !== currentPeriod || archiveChanged) await selectPeriod();
   } catch (error) { $("video-status").textContent = error.message; }
 }
-async function selectMonth() {
-  currentMonth = $("month-select").value;
+async function selectPeriod() {
+  currentPeriod = $("period-select").value;
   clearInterval(videoTimer);
   $("video-player").pause();
   $("video-player").removeAttribute("src");
   $("video-player").classList.add("hidden");
   $("download-video").classList.add("hidden");
-  if (!currentMonth) { $("prepare-video").disabled = true; return; }
-  const data = await api(`/api/photos?month=${currentMonth}`);
+  if (!currentPeriod) { $("prepare-video").disabled = true; return; }
+  const data = await api(`/api/photos?period=${currentPeriod}`);
   photos = data.photos;
-  $("photo-count").textContent = `${photos.length.toLocaleString()} photo${photos.length === 1 ? "" : "s"}`;
-  const seconds = Math.ceil(photos.length / 24);
+  $("photo-count").textContent = `${data.count.toLocaleString()} photo${data.count === 1 ? "" : "s"}`;
+  const seconds = Math.ceil(data.frames / data.fps);
   $("video-duration").textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} video`;
-  $("archive-range").textContent = currentMonth === "all" ? "All time" : currentMonth;
-  $("prepare-video").disabled = !photos.length;
-  $("video-status").textContent = photos.length ? "Prepare the video to watch these frames." : "No photos in this period.";
+  $("archive-range").textContent = periodLabel(currentPeriod).split(" · ")[0];
+  $("prepare-video").disabled = !data.count;
+  $("video-status").textContent = data.count ? "Prepare the video to watch these frames." : "No photos in this period.";
   const grid = $("photo-grid");
   grid.replaceChildren();
   for (const photo of photos.slice(-8).reverse()) {
@@ -94,12 +115,12 @@ async function selectMonth() {
     link.append(image, label);
     grid.append(link);
   }
-  if (!photos.length) grid.innerHTML = '<p class="muted">No photos yet. The first one will appear after the next hourly capture.</p>';
+  if (!photos.length) grid.innerHTML = '<p class="muted">No photos in this period yet. The camera takes one every 5 minutes.</p>';
   await updateVideoState();
 }
 async function updateVideoState() {
-  if (!currentMonth) return;
-  const state = await api(`/api/video/status?month=${currentMonth}`);
+  if (!currentPeriod) return;
+  const state = await api(`/api/video/status?period=${currentPeriod}`);
   if (state.state === "ready") {
     const url = `${state.url}&t=${Date.now()}`;
     if ($("video-player").src !== new URL(url, location.href).href) $("video-player").src = url;
@@ -142,10 +163,10 @@ $("login-form").addEventListener("submit", async (event) => {
   } catch (error) { $("login-error").textContent = error.message; }
 });
 $("logout").addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); showApp(false); });
-$("month-select").addEventListener("change", () => selectMonth().catch((error) => { $("video-status").textContent = error.message; }));
+$("period-select").addEventListener("change", () => selectPeriod().catch((error) => { $("video-status").textContent = error.message; }));
 $("prepare-video").addEventListener("click", async () => {
   try {
-    await api(`/api/video?month=${currentMonth}`, { method: "POST" });
+    await api(`/api/video?period=${currentPeriod}`, { method: "POST" });
     await updateVideoState();
     clearInterval(videoTimer);
     videoTimer = setInterval(() => updateVideoState().catch(() => {}), 3000);
