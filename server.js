@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { pipeline } from "node:stream/promises";
 import { createStorage } from "./storage.js";
+import { FPS, parsePeriod, prefixesFor, photosIn, framesFor, photoTime } from "./timelapse.js";
 
 const password = process.env.SITE_PASSWORD;
 const sessionSecret = process.env.SESSION_SECRET;
@@ -16,6 +17,9 @@ if (!password || !sessionSecret || !deviceToken) {
 }
 const storage = await createStorage();
 const port = Number(process.env.PORT || 3000);
+// Days in the archive and the "noon" frames of long videos follow this zone.
+const timeZone = process.env.OFFICECAM_TIME_ZONE || "America/Chicago";
+new Intl.DateTimeFormat("en-US", { timeZone }); // fails at startup on an unknown zone
 const jobs = new Map();
 const loginAttempts = new Map();
 let liveFrame = null;
@@ -66,46 +70,69 @@ async function body(req, limit) {
   return Buffer.concat(chunks);
 }
 function jpeg(bytes) { return bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9; }
-function monthFromQuery(url) {
-  const month = url.searchParams.get("month") || "";
-  return month === "all" || /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : null;
+function periodFromQuery(url) {
+  return parsePeriod(url.searchParams.get("period") || "");
 }
 function keyForCapture(iso) {
   const date = new Date(iso);
-  if (!Number.isFinite(date.valueOf()) || date.toISOString() !== iso || date.getUTCMinutes() || date.getUTCSeconds() || date.getUTCMilliseconds()) return null;
+  if (!Number.isFinite(date.valueOf()) || date.toISOString() !== iso || date.getUTCSeconds() || date.getUTCMilliseconds()) return null;
   if (date.valueOf() > Date.now() + 300_000 || date.valueOf() < Date.UTC(2020, 0, 1)) return null;
-  return `photos/${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.slice(0, 13)}-00-00Z.jpg`;
+  return `photos/${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.slice(0, 13)}-${iso.slice(14, 16)}-00Z.jpg`;
 }
-async function photoKeys(month) {
-  if (month === "all") {
-    return (await storage.list("photos/")).keys.sort();
+// Listing a year means about 100 bucket requests, so listings are kept in
+// memory and new uploads are added to them. They are refreshed now and then in
+// case photos were changed in the bucket directly.
+const listings = new Map();
+async function listPhotos(prefix) {
+  const cached = listings.get(prefix);
+  if (cached && Date.now() - cached.at < 30 * 60_000) return cached.keys;
+  const pending = storage.list(prefix).then(({ keys }) => keys.sort());
+  listings.set(prefix, { at: Date.now(), keys: pending });
+  pending.catch(() => listings.delete(prefix));
+  return pending;
+}
+function rememberPhoto(key) {
+  for (const [prefix, cached] of listings) {
+    if (!key.startsWith(prefix)) continue;
+    cached.keys = cached.keys.then((keys) => {
+      if (keys.includes(key)) return keys;
+      return keys.length && keys.at(-1) < key ? [...keys, key] : [...keys, key].sort();
+    });
   }
-  const prefix = `photos/${month.slice(0, 4)}/${month.slice(5, 7)}/`;
-  return (await storage.list(prefix)).keys.sort();
+}
+async function periodPhotos(period) {
+  const lists = await Promise.all(prefixesFor(period, timeZone).map(listPhotos));
+  return photosIn(period, lists.flat(), timeZone);
+}
+async function periodFrames(period) {
+  const photos = await periodPhotos(period);
+  return { photos, frames: framesFor(period, photos, timeZone) };
 }
 async function availableMonths() {
   const years = (await storage.list("photos/", "/")).prefixes;
   const months = (await Promise.all(years.map((year) => storage.list(year, "/")))).flatMap((result) => result.prefixes);
   return months.map((prefix) => `${prefix.slice(7, 11)}-${prefix.slice(12, 14)}`).sort().reverse();
 }
-function videoKey(month, lastPhoto) {
-  const stamp = path.basename(lastPhoto, ".jpg");
-  return `videos/${month}/${stamp}.mp4`;
+// A video is named for its period and last frame, so a new frame makes a new
+// video. Long periods only gain a frame each hour or day.
+function videoKey(period, lastFrame) {
+  const stamp = path.basename(lastFrame, ".jpg");
+  return `videos/${period.value}/${stamp}.mp4`;
 }
-async function videoState(month) {
-  const photos = await photoKeys(month);
-  if (!photos.length) return { state: "empty", count: 0 };
-  const key = videoKey(month, photos.at(-1));
-  if (await storage.exists(key)) return { state: "ready", count: photos.length, url: `/api/video/file?month=${month}` };
+async function videoState(period) {
+  const { frames } = await periodFrames(period);
+  if (!frames.length) return { state: "empty", frames: 0 };
+  const key = videoKey(period, frames.at(-1));
+  if (await storage.exists(key)) return { state: "ready", frames: frames.length, url: `/api/video/file?period=${period.value}` };
   const job = jobs.get(key);
-  if (job) return { state: job.state, count: photos.length, error: job.error };
-  return { state: "needed", count: photos.length };
+  if (job) return { state: job.state, frames: frames.length, error: job.error };
+  return { state: "needed", frames: frames.length };
 }
 async function createVideo(key, photos) {
   const folder = await mkdtemp(path.join(tmpdir(), "officecam-"));
   const output = path.join(folder, "timelapse.mp4");
   const child = spawn("ffmpeg", [
-    "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", "24", "-vcodec", "mjpeg", "-i", "pipe:0",
+    "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", String(FPS), "-vcodec", "mjpeg", "-i", "pipe:0",
     "-vf", "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2",
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output,
   ], { stdio: ["pipe", "ignore", "pipe"] });
@@ -144,20 +171,20 @@ async function createVideo(key, photos) {
     await rm(folder, { recursive: true, force: true });
   }
 }
-function startVideo(month, res) {
-  photoKeys(month).then(async (photos) => {
-    if (!photos.length) return json(res, 404, { error: "No photos yet" });
-    const key = videoKey(month, photos.at(-1));
+function startVideo(period, res) {
+  periodFrames(period).then(async ({ frames }) => {
+    if (!frames.length) return json(res, 404, { error: "No photos yet" });
+    const key = videoKey(period, frames.at(-1));
     if (await storage.exists(key)) return json(res, 200, { state: "ready" });
     if (!jobs.has(key) || jobs.get(key).state === "failed") {
       const job = { state: "building", error: null };
       jobs.set(key, job);
-      createVideo(key, photos).then(() => { job.state = "ready"; }, (error) => {
+      createVideo(key, frames).then(() => { job.state = "ready"; }, (error) => {
         job.state = "failed"; job.error = error.message;
         console.error("Video build failed", error);
       });
     }
-    json(res, 202, { state: "building", count: photos.length });
+    json(res, 202, { state: "building", frames: frames.length });
   }).catch((error) => { console.error(error); json(res, 500, { error: "Could not start video" }); });
 }
 async function sendObject(req, res, key, contentType) {
@@ -222,10 +249,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/device/photo") {
       if (!requireDevice(req, res)) return;
       const key = keyForCapture(req.headers["x-captured-at"] || "");
-      if (!key) return json(res, 400, { error: "Capture time must be a UTC hour" });
+      if (!key) return json(res, 400, { error: "Capture time must be on a whole minute" });
       const bytes = await body(req, 8_000_000);
       if (!jpeg(bytes)) return json(res, 400, { error: "JPEG required" });
       if (!(await storage.exists(key))) await storage.put(key, bytes, "image/jpeg");
+      rememberPhoto(key);
       lastPhotoAt = req.headers["x-captured-at"];
       return json(res, 200, { ok: true, key });
     }
@@ -238,35 +266,36 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/overview") {
       const months = await availableMonths();
-      return json(res, 200, { months, lastPhotoAt, liveAt: liveAt ? new Date(liveAt).toISOString() : null });
+      return json(res, 200, { months, timeZone, lastPhotoAt, liveAt: liveAt ? new Date(liveAt).toISOString() : null });
     }
     if (req.method === "GET" && url.pathname === "/api/photos") {
-      const month = monthFromQuery(url);
-      if (!month) return json(res, 400, { error: "Invalid month" });
-      const photos = await photoKeys(month);
-      return json(res, 200, { photos: photos.map((key) => ({ key, at: path.basename(key, ".jpg").replace("-00-00Z", ":00:00.000Z") })) });
+      const period = periodFromQuery(url);
+      if (!period) return json(res, 400, { error: "Invalid period" });
+      const { photos, frames } = await periodFrames(period);
+      const latest = photos.slice(-8).map((key) => ({ key, at: new Date(photoTime(key)).toISOString() }));
+      return json(res, 200, { count: photos.length, frames: frames.length, fps: FPS, photos: latest });
     }
     if (req.method === "GET" && url.pathname === "/api/photo") {
       const key = url.searchParams.get("key") || "";
-      if (!/^photos\/\d{4}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{2}-00-00Z\.jpg$/.test(key)) return text(res, 400, "Invalid photo");
+      if (!/^photos\/\d{4}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-00Z\.jpg$/.test(key)) return text(res, 400, "Invalid photo");
       return sendObject(req, res, key, "image/jpeg");
     }
     if (url.pathname === "/api/video/status" && req.method === "GET") {
-      const month = monthFromQuery(url);
-      if (!month) return json(res, 400, { error: "Invalid month" });
-      return json(res, 200, await videoState(month));
+      const period = periodFromQuery(url);
+      if (!period) return json(res, 400, { error: "Invalid period" });
+      return json(res, 200, await videoState(period));
     }
     if (url.pathname === "/api/video" && req.method === "POST") {
-      const month = monthFromQuery(url);
-      if (!month) return json(res, 400, { error: "Invalid month" });
-      return startVideo(month, res);
+      const period = periodFromQuery(url);
+      if (!period) return json(res, 400, { error: "Invalid period" });
+      return startVideo(period, res);
     }
     if (url.pathname === "/api/video/file" && req.method === "GET") {
-      const month = monthFromQuery(url);
-      if (!month) return json(res, 400, { error: "Invalid month" });
-      const photos = await photoKeys(month);
-      if (!photos.length) return text(res, 404, "No photos");
-      return sendObject(req, res, videoKey(month, photos.at(-1)), "video/mp4");
+      const period = periodFromQuery(url);
+      if (!period) return json(res, 400, { error: "Invalid period" });
+      const { frames } = await periodFrames(period);
+      if (!frames.length) return text(res, 404, "No photos");
+      return sendObject(req, res, videoKey(period, frames.at(-1)), "video/mp4");
     }
     return text(res, 404, "Not found");
   } catch (error) {

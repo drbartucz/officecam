@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#142620">
   <title>Officecam</title>
-  <meta name="description" content="Private live camera and hourly time-lapse archive.">
+  <meta name="description" content="Private live camera and time-lapse archive.">
   <link rel="stylesheet" href="/app.css">
   <script defer src="/app.js"></script>
 </head>
@@ -45,10 +45,10 @@
           </section>
 
           <section class="panel archive-panel" aria-labelledby="archive-title">
-            <div class="panel-head"><div><div class="eyebrow">ONE FRAME EVERY HOUR</div><h2 id="archive-title">Time-lapse</h2></div><span class="film-icon" aria-hidden="true">▣</span></div>
-            <p class="muted">Every stored photo becomes exactly one frame. Playback runs at 24 frames per second.</p>
-            <label for="month-select">Choose a period</label>
-            <select id="month-select"><option value="">Loading archive…</option></select>
+            <div class="panel-head"><div><div class="eyebrow">A PHOTO EVERY 5 MINUTES</div><h2 id="archive-title">Time-lapse</h2></div><span class="film-icon" aria-hidden="true">▣</span></div>
+            <p class="muted">A day uses every photo, a month one photo an hour, and a year the photo nearest noon each day, so every video stays short. Playback runs at 30 frames per second.</p>
+            <label for="period-select">Choose a period</label>
+            <select id="period-select"><option value="">Loading archive…</option></select>
             <div class="archive-summary"><span id="photo-count">— photos</span><span id="video-duration">—</span></div>
             <button id="prepare-video" class="primary-button" type="button" disabled>Prepare video <span aria-hidden="true">↗</span></button>
             <p id="video-status" class="status-line" role="status">Photos will appear here as they arrive.</p>
@@ -58,8 +58,8 @@
         </div>
 
         <section class="panel latest-panel" aria-labelledby="latest-title">
-          <div class="panel-head"><div><div class="eyebrow">THE ARCHIVE</div><h2 id="latest-title">Hourly photos</h2></div><span id="archive-range" class="muted"></span></div>
-          <div id="photo-grid" class="photo-grid"><p class="muted">No photos yet. The first one will appear after the next hourly capture.</p></div>
+          <div class="panel-head"><div><div class="eyebrow">THE ARCHIVE</div><h2 id="latest-title">Latest photos</h2></div><span id="archive-range" class="muted"></span></div>
+          <div id="photo-grid" class="photo-grid"><p class="muted">No photos yet. The first one will appear within 5 minutes.</p></div>
         </section>
       </section>
     </main>

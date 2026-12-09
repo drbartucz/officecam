@@ -48,8 +48,11 @@ class FakeCamera:
         return FakeImage()
 
 
-def load_agent(data_dir, url="https://example.test", rotate="0"):
-    env = {"RAILWAY_URL": url, "DEVICE_TOKEN": "device-secret", "OFFICECAM_DATA_DIR": str(data_dir), "OFFICECAM_ROTATE": rotate}
+def load_agent(data_dir, url="https://example.test", rotate="0", minutes="5"):
+    env = {
+        "RAILWAY_URL": url, "DEVICE_TOKEN": "device-secret", "OFFICECAM_DATA_DIR": str(data_dir),
+        "OFFICECAM_ROTATE": rotate, "OFFICECAM_CAPTURE_MINUTES": minutes,
+    }
     with mock.patch.dict(os.environ, env):
         sys.modules.pop("camera_agent", None)
         return importlib.import_module("camera_agent")
@@ -82,6 +85,21 @@ class StartupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as data, self.assertRaises(SystemExit):
             load_agent(data, rotate="45")
 
+    def test_refuses_interval_that_does_not_divide_an_hour(self):
+        for minutes in ("0", "7", "90"):
+            with tempfile.TemporaryDirectory() as data, self.assertRaises(SystemExit):
+                load_agent(data, minutes=minutes)
+
+
+class SlotTest(unittest.TestCase):
+    def test_rounds_down_to_capture_interval(self):
+        moment = datetime(2026, 11, 23, 14, 7, 42, 500, tzinfo=timezone.utc)
+        expected = {"5": 5, "15": 0, "60": 0, "1": 7}
+        for minutes, minute in expected.items():
+            with tempfile.TemporaryDirectory() as data:
+                agent = load_agent(data, minutes=minutes)
+                self.assertEqual(agent.slot_for(moment), datetime(2026, 11, 23, 14, minute, tzinfo=timezone.utc), minutes)
+
 
 class UprightTest(unittest.TestCase):
     def test_turns_clockwise_by_setting(self):
@@ -94,24 +112,24 @@ class UprightTest(unittest.TestCase):
 
 
 class CaptureSlotTest(AgentTest):
-    slot = datetime(2026, 11, 23, 14, tzinfo=timezone.utc)
+    slot = datetime(2026, 11, 23, 14, 5, tzinfo=timezone.utc)
 
-    def test_saves_jpeg_named_for_utc_hour(self):
+    def test_saves_jpeg_named_for_utc_slot(self):
         camera = FakeCamera()
         self.agent.capture_slot(camera, self.slot)
-        photo = self.agent.QUEUE_DIR / "2026-11-23T14-00-00Z.jpg"
+        photo = self.agent.QUEUE_DIR / "2026-11-23T14-05-00Z.jpg"
         self.assertEqual(photo.read_bytes(), b"\xff\xd8JPEG:85\xff\xd9")
         self.assertEqual(list(self.agent.QUEUE_DIR.glob("*.tmp")), [])
         self.assertEqual(self.agent.LAST_SLOT_FILE.read_text(), self.slot.isoformat())
 
-    def test_saves_hourly_photo_upright(self):
+    def test_saves_photo_upright(self):
         agent = load_agent(self.data, rotate="90")
         agent.capture_slot(FakeCamera(), self.slot)
-        photo = agent.QUEUE_DIR / "2026-11-23T14-00-00Z.jpg"
+        photo = agent.QUEUE_DIR / "2026-11-23T14-05-00Z.jpg"
         self.assertEqual(photo.read_bytes(), b"\xff\xd8JPEG:85:ccw270\xff\xd9")
 
     def test_keeps_existing_photo_for_slot(self):
-        self.queue("2026-11-23T14-00-00Z.jpg")
+        self.queue("2026-11-23T14-05-00Z.jpg")
         camera = FakeCamera()
         self.agent.capture_slot(camera, self.slot)
         self.assertEqual(camera.captures, 0)
@@ -120,12 +138,13 @@ class CaptureSlotTest(AgentTest):
 
 class UploadPendingTest(AgentTest):
     def test_uploads_oldest_first_and_clears_queue(self):
-        self.queue("2026-11-23T15-00-00Z.jpg", "2026-11-23T14-00-00Z.jpg")
+        # The hourly name is what older agents queued; it must still upload.
+        self.queue("2026-11-23T15-00-00Z.jpg", "2026-11-23T14-55-00Z.jpg", "2026-11-23T14-00-00Z.jpg")
         with mock.patch.object(self.agent, "request", return_value={"ok": True}) as request:
             self.agent.upload_pending()
         stamps = [call.args[3]["X-Captured-At"] for call in request.call_args_list]
         # The server only accepts this exact Date.toISOString() form.
-        self.assertEqual(stamps, ["2026-11-23T14:00:00.000Z", "2026-11-23T15:00:00.000Z"])
+        self.assertEqual(stamps, ["2026-11-23T14:00:00.000Z", "2026-11-23T14:55:00.000Z", "2026-11-23T15:00:00.000Z"])
         self.assertEqual(request.call_args.args[:2], ("POST", "/api/device/photo"))
         self.assertEqual(list(self.agent.QUEUE_DIR.iterdir()), [])
 

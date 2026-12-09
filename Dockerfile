@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
-COPY server.js storage.js ./
+COPY server.js storage.js timelapse.js ./
 COPY public ./public
 ENV NODE_ENV=production
 CMD ["node", "server.js"]

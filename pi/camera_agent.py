@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture one photo per UTC hour and serve on-demand near-live frames."""
+"""Capture a photo every few minutes and serve on-demand near-live frames."""
 
 import io
 import json
@@ -24,11 +24,16 @@ LIVE_INTERVAL = float(os.environ.get("LIVE_INTERVAL_SECONDS", "1.5"))
 # Degrees to turn each picture clockwise so it is upright. Use 90 or 270 when
 # the camera is mounted on its side (portrait) and 180 when it is upside down.
 ROTATE = int(os.environ.get("OFFICECAM_ROTATE", "0"))
+# Minutes between archive photos. It must divide an hour evenly so every
+# capture lands on the same clock minutes (:00, :05, :10, ...) each hour.
+CAPTURE_MINUTES = int(os.environ.get("OFFICECAM_CAPTURE_MINUTES", "5"))
 
 if not BASE_URL.startswith("https://") and not BASE_URL.startswith("http://localhost:"):
     raise SystemExit("RAILWAY_URL must use HTTPS")
 if ROTATE not in (0, 90, 180, 270):
     raise SystemExit("OFFICECAM_ROTATE must be 0, 90, 180 or 270")
+if CAPTURE_MINUTES < 1 or 60 % CAPTURE_MINUTES:
+    raise SystemExit("OFFICECAM_CAPTURE_MINUTES must divide 60, such as 5, 10, 15 or 60")
 
 
 def request(method, route, payload=None, headers=None):
@@ -55,20 +60,27 @@ def upright(image):
     return image.transpose(turn[ROTATE])
 
 
+def slot_for(now):
+    """The UTC capture slot that the moment `now` falls in."""
+    return now.replace(minute=now.minute - now.minute % CAPTURE_MINUTES, second=0, microsecond=0)
+
+
 def capture_slot(camera, slot):
-    filename = QUEUE_DIR / f"{slot.strftime('%Y-%m-%dT%H-00-00Z')}.jpg"
+    filename = QUEUE_DIR / f"{slot.strftime('%Y-%m-%dT%H-%M-00Z')}.jpg"
     if not filename.exists():
         image = upright(camera.capture_image())
         temporary = filename.with_suffix(".tmp")
         temporary.write_bytes(jpeg(image, 85))
         temporary.replace(filename)
     LAST_SLOT_FILE.write_text(slot.isoformat(), encoding="utf-8")
-    logging.info("Captured hourly photo %s", filename.name)
+    logging.info("Captured photo %s", filename.name)
 
 
 def upload_pending():
     for filename in sorted(QUEUE_DIR.glob("*.jpg")):
-        stamp = filename.stem.replace("-00-00Z", ":00:00.000Z")
+        # 2026-11-23T14-05-00Z -> 2026-11-23T14:05:00.000Z, as the server expects.
+        day, clock = filename.stem.split("T")
+        stamp = f"{day}T{clock[0:2]}:{clock[3:5]}:00.000Z"
         try:
             request(
                 "POST", "/api/device/photo", filename.read_bytes(),
@@ -111,7 +123,7 @@ def main():
     try:
         while True:
             now = datetime.now(timezone.utc)
-            slot = now.replace(minute=0, second=0, microsecond=0)
+            slot = slot_for(now)
             if slot.isoformat() != last_slot:
                 capture_slot(camera, slot)
                 last_slot = slot.isoformat()
