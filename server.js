@@ -195,7 +195,14 @@ async function sendObject(req, res, key, contentType) {
   if (object.length) headers["Content-Length"] = object.length;
   if (object.contentRange) headers["Content-Range"] = object.contentRange;
   res.writeHead(object.contentRange ? 206 : 200, headers);
-  await pipeline(object.body, res);
+  try {
+    await pipeline(object.body, res);
+  } catch (error) {
+    // The viewer left, or the bucket dropped the connection, part way
+    // through. The response can't be fixed now, so just note it.
+    console.warn(`Stopped sending ${key}: ${error.code || error.message}`);
+    res.destroy();
+  }
 }
 async function staticFile(res, filename, contentType) {
   const bytes = await readFile(new URL(`./public/${filename}`, import.meta.url));
@@ -211,9 +218,9 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   try {
     if (req.method === "GET" && url.pathname === "/health") return text(res, 200, "ok");
-    if (req.method === "GET" && url.pathname === "/") return staticFile(res, "index.html", "text/html; charset=utf-8");
-    if (req.method === "GET" && url.pathname === "/app.css") return staticFile(res, "app.css", "text/css; charset=utf-8");
-    if (req.method === "GET" && url.pathname === "/app.js") return staticFile(res, "app.js", "text/javascript; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/") return await staticFile(res, "index.html", "text/html; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/app.css") return await staticFile(res, "app.css", "text/css; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/app.js") return await staticFile(res, "app.js", "text/javascript; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/api/session") return json(res, 200, { authenticated: isLoggedIn(req) });
     if (req.method === "POST" && url.pathname === "/api/login") {
       const ip = req.headers["x-real-ip"] || req.socket.remoteAddress || "unknown";
@@ -278,7 +285,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/photo") {
       const key = url.searchParams.get("key") || "";
       if (!/^photos\/\d{4}\/\d{2}\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-00Z\.jpg$/.test(key)) return text(res, 400, "Invalid photo");
-      return sendObject(req, res, key, "image/jpeg");
+      return await sendObject(req, res, key, "image/jpeg");
     }
     if (url.pathname === "/api/video/status" && req.method === "GET") {
       const period = periodFromQuery(url);
@@ -295,7 +302,7 @@ const server = http.createServer(async (req, res) => {
       if (!period) return json(res, 400, { error: "Invalid period" });
       const { frames } = await periodFrames(period);
       if (!frames.length) return text(res, 404, "No photos");
-      return sendObject(req, res, videoKey(period, frames.at(-1)), "video/mp4");
+      return await sendObject(req, res, videoKey(period, frames.at(-1)), "video/mp4");
     }
     return text(res, 404, "Not found");
   } catch (error) {
@@ -304,5 +311,9 @@ const server = http.createServer(async (req, res) => {
     else res.destroy(error);
   }
 });
+
+// A backstop: a stray failed promise is logged instead of stopping the
+// server and every viewer and upload with it.
+process.on("unhandledRejection", (error) => console.error("Unhandled rejection", error));
 
 server.listen(port, "0.0.0.0", () => console.log(`Officecam listening on ${port}`));
