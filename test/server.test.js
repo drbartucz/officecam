@@ -40,7 +40,7 @@ async function startServer(t) {
   child.stderr.on("data", (chunk) => { output += chunk.toString(); });
   t.after(async () => { child.kill(); await rm(directory, { recursive: true, force: true }); });
   await waitForServer(base, child, () => output);
-  return { base, directory };
+  return { base, directory, child, output: () => output };
 }
 async function login(base, password = "test-password", headers = {}) {
   return fetch(`${base}/api/login`, { method: "POST", headers, body: JSON.stringify({ password }) });
@@ -168,4 +168,30 @@ test("a later upload in the same month shows up without restarting", async (t) =
   const data = await (await fetch(`${base}/api/photos?period=${period}`, { headers: viewer })).json();
   assert.equal(data.count, 2);
   assert.equal(data.photos.at(-1).at, currentSlot());
+});
+
+// A viewer that leaves while a video is streaming makes the stream fail after
+// the headers are sent. That must not take the server down.
+test("a video download cut off part way leaves the server running", async (t) => {
+  const { base, directory, child, output } = await startServer(t);
+  const viewer = await viewerHeaders(base);
+  const captureAt = currentSlot();
+  const upload = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": captureAt }, body: tinyJpeg });
+  const { key } = await upload.json();
+  const month = captureAt.slice(0, 7);
+  const videoFolder = path.join(directory, "videos", month);
+  await mkdir(videoFolder, { recursive: true });
+  await writeFile(path.join(videoFolder, `${path.basename(key, ".jpg")}.mp4`), Buffer.alloc(64 * 1024 * 1024));
+
+  const controller = new AbortController();
+  const clip = await fetch(`${base}/api/video/file?period=${month}`, { headers: { ...viewer, Range: "bytes=0-" }, signal: controller.signal });
+  assert.equal(clip.status, 206);
+  const reader = clip.body.getReader();
+  await reader.read();
+  controller.abort();
+  await reader.closed.catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
+  assert.equal(child.exitCode, null, `server exited: ${output()}`);
+  assert.equal((await fetch(`${base}/health`)).status, 200);
 });
