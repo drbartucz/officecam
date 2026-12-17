@@ -60,6 +60,11 @@
         <section class="panel custom-panel" aria-labelledby="custom-title">
           <div class="panel-head"><div><div class="eyebrow">BUILD YOUR OWN</div><h2 id="custom-title">Custom video</h2></div><span class="film-icon" aria-hidden="true">✂</span></div>
           <p class="muted">Pick any span of time and how often to take a frame. A daily frame is taken at the start time, so starting at noon gives a noon photo each day. Times are in <span id="custom-zone">your local time</span>.</p>
+          <div class="custom-presets" role="group" aria-label="Shortcuts">
+            <button type="button" data-preset="day" aria-pressed="true">Past 24 hours <small>every 5 min</small></button>
+            <button type="button" data-preset="week" aria-pressed="false">Past week <small>hourly</small></button>
+            <button type="button" data-preset="month" aria-pressed="false">Past month <small>noon each day</small></button>
+          </div>
           <form id="custom-form" class="custom-form">
             <fieldset><legend>From</legend><input id="custom-start-date" type="date" required aria-label="Start date"><input id="custom-start-time" type="time" step="300" required aria-label="Start time"></fieldset>
             <fieldset><legend>To</legend><input id="custom-end-date" type="date" required aria-label="End date"><input id="custom-end-time" type="time" step="300" required aria-label="End time"></fieldset>

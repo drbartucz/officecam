@@ -240,18 +240,34 @@ function updateCustomBounds(data) {
   custom.max = Math.max(custom.min + 2 * STEP, floorStep(Date.now()));
   for (const id of ["custom-start-date", "custom-end-date"]) { $(id).min = localDate(custom.min); $(id).max = localDate(custom.max); }
   if (custom.start === null) {
-    // The default: the past 24 hours, a frame every 5 minutes.
-    custom.end = custom.max;
-    custom.start = Math.max(custom.min, custom.end - 24 * 3_600_000);
-    custom.every = 5;
     $("custom-zone").textContent = Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll("_", " ");
-    applyCustom("init");
+    usePreset("day");
   }
+}
+// Shortcuts that fill in the boxes, which can still be changed after.
+function usePreset(name) {
+  if (custom.min === null) return;
+  custom.end = custom.max;
+  if (name === "day") { custom.start = custom.end - 24 * 3_600_000; custom.every = 5; }
+  if (name === "week") { custom.start = custom.end - 7 * 24 * 3_600_000; custom.every = 60; }
+  if (name === "month") {
+    // From local noon 30 days ago (or the first noon after the first photo),
+    // so each daily frame is taken at noon.
+    const first = new Date(Math.max(custom.min, custom.end - 30 * 24 * 3_600_000));
+    first.setHours(12, 0, 0, 0);
+    if (first.valueOf() < custom.min) first.setDate(first.getDate() + 1);
+    custom.start = first.valueOf();
+    custom.every = 1440;
+  }
+  custom.start = Math.max(custom.min, custom.start);
+  applyCustom("preset");
+  for (const button of document.querySelectorAll(".custom-presets button")) button.setAttribute("aria-pressed", String(button.dataset.preset === name));
 }
 // Reads the inputs, moves anything impossible to the nearest possible value,
 // writes the result back and shows the video length.
 function applyCustom(changed) {
   if (custom.min === null) return;
+  if (changed !== "preset") for (const button of document.querySelectorAll(".custom-presets button")) button.setAttribute("aria-pressed", "false");
   const notes = [];
   const span = custom.end - custom.start;
   let start = changed === "start" ? readLocal("custom-start-date", "custom-start-time") ?? custom.start : custom.start;
@@ -356,6 +372,7 @@ async function updateCustomState() {
 for (const id of ["custom-start-date", "custom-start-time"]) $(id).addEventListener("change", () => applyCustom("start"));
 for (const id of ["custom-end-date", "custom-end-time"]) $(id).addEventListener("change", () => applyCustom("end"));
 $("custom-every").addEventListener("change", () => applyCustom("every"));
+for (const button of document.querySelectorAll(".custom-presets button")) button.addEventListener("click", () => usePreset(button.dataset.preset));
 $("custom-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
