@@ -195,3 +195,44 @@ test("a video download cut off part way leaves the server running", async (t) =>
   assert.equal(child.exitCode, null, `server exited: ${output()}`);
   assert.equal((await fetch(`${base}/health`)).status, 200);
 });
+
+test("custom videos report their length, refuse impossible choices and are served", async (t) => {
+  const { base, directory } = await startServer(t);
+  const viewer = await viewerHeaders(base);
+  const end = currentSlot();
+  const times = [3, 2, 1, 0].map((n) => new Date(Date.parse(end) - n * 300_000).toISOString());
+  for (const at of times) {
+    const upload = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": at }, body: tinyJpeg });
+    assert.equal(upload.status, 200);
+  }
+  const overview = await (await fetch(`${base}/api/overview`, { headers: viewer })).json();
+  assert.equal(overview.firstPhotoAt, times[0]);
+  assert.ok(overview.custom.intervals.includes(5));
+  assert.equal(overview.custom.maxFrames, 9000);
+
+  const finish = new Date(Date.parse(end) + 300_000).toISOString();
+  const query = (start, every) => `period=custom&start=${start}&end=${finish}&every=${every}`;
+  const photos = await (await fetch(`${base}/api/photos?${query(times[0], 10)}`, { headers: viewer })).json();
+  assert.equal(photos.count, 4);
+  assert.equal(photos.frames, 2);
+
+  assert.equal((await fetch(`${base}/api/photos?period=custom&start=${finish}&end=${times[0]}&every=5`, { headers: viewer })).status, 400);
+  assert.equal((await fetch(`${base}/api/photos?${query(times[0], 7)}`, { headers: viewer })).status, 400);
+  const yearAgo = new Date(Date.parse(end) - 365 * 86_400_000).toISOString();
+  const long = await (await fetch(`${base}/api/video/status?${query(yearAgo, 5)}`, { headers: viewer })).json();
+  assert.equal(long.state, "too_long");
+  assert.equal((await fetch(`${base}/api/video?${query(yearAgo, 5)}`, { method: "POST", headers: viewer })).status, 400);
+
+  const status = await (await fetch(`${base}/api/video/status?${query(times[0], 5)}`, { headers: viewer })).json();
+  assert.equal(status.state, "needed");
+  assert.equal(status.frames, 4);
+  const period = `custom/${times[0].slice(0, 13)}-${times[0].slice(14, 16)}Z_${finish.slice(0, 13)}-${finish.slice(14, 16)}Z_5m`;
+  const videoFolder = path.join(directory, "videos", ...period.split("/"));
+  await mkdir(videoFolder, { recursive: true });
+  await writeFile(path.join(videoFolder, `${times[3].slice(0, 13)}-${times[3].slice(14, 16)}-00Z.mp4`), Buffer.from("abcdef"));
+  const ready = await (await fetch(`${base}/api/video/status?${query(times[0], 5)}`, { headers: viewer })).json();
+  assert.equal(ready.state, "ready");
+  const clip = await fetch(`${base}${ready.url}`, { headers: viewer });
+  assert.equal(clip.status, 200);
+  assert.equal(await clip.text(), "abcdef");
+});

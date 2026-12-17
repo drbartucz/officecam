@@ -57,6 +57,24 @@
           </section>
         </div>
 
+        <section class="panel custom-panel" aria-labelledby="custom-title">
+          <div class="panel-head"><div><div class="eyebrow">BUILD YOUR OWN</div><h2 id="custom-title">Custom video</h2></div><span class="film-icon" aria-hidden="true">✂</span></div>
+          <p class="muted">Pick any span of time and how often to take a frame. A daily frame is taken at the start time, so starting at noon gives a noon photo each day. Times are in <span id="custom-zone">your local time</span>.</p>
+          <form id="custom-form" class="custom-form">
+            <fieldset><legend>From</legend><input id="custom-start-date" type="date" required aria-label="Start date"><input id="custom-start-time" type="time" step="300" required aria-label="Start time"></fieldset>
+            <fieldset><legend>To</legend><input id="custom-end-date" type="date" required aria-label="End date"><input id="custom-end-time" type="time" step="300" required aria-label="End time"></fieldset>
+            <fieldset><legend><label for="custom-every">One frame</label></legend><select id="custom-every"></select></fieldset>
+            <div class="custom-result">
+              <div class="custom-length"><strong id="custom-length">—</strong><span id="custom-frames">— frames</span></div>
+              <p id="custom-note" class="status-line" role="status"></p>
+              <button id="custom-build" class="primary-button" type="submit" disabled>Build video <span aria-hidden="true">↗</span></button>
+              <p id="custom-status" class="status-line" role="status"></p>
+            </div>
+          </form>
+          <video id="custom-player" class="hidden" controls playsinline preload="metadata" aria-label="Custom time-lapse video"></video>
+          <a id="custom-download" class="download-link hidden" download="officecam-custom.mp4">Download MP4 ↓</a>
+        </section>
+
         <section class="panel latest-panel" aria-labelledby="latest-title">
           <div class="panel-head"><div><div class="eyebrow">THE ARCHIVE</div><h2 id="latest-title">Latest photos</h2></div><span id="archive-range" class="muted"></span></div>
           <div id="photo-grid" class="photo-grid"><p class="muted">No photos yet. The first one will appear within 5 minutes.</p></div>

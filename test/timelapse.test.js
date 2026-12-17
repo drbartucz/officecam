@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePeriod, photoTime, dayRange, prefixesFor, photosIn, framesFor } from "../timelapse.js";
+import { parsePeriod, parseCustom, customSlots, MAX_CUSTOM_FRAMES, photoTime, dayRange, prefixesFor, photosIn, framesFor } from "../timelapse.js";
 
 const zone = "America/Chicago";
 // Every 5 minutes from `start` (UTC) for `hours` hours, as storage keys.
@@ -66,4 +66,39 @@ test("a year's video uses the photo nearest local noon each day", () => {
   assert.deepEqual(evening, []);
   const winter = framesFor(parsePeriod("all"), keys("2026-12-01T00:00:00Z", 48), zone);
   assert.ok(winter.every((key) => key.endsWith("T18-00-00Z.jpg")), winter.join());
+});
+
+test("a custom period needs whole-minute times in order and a known interval", () => {
+  const now = Date.parse("2026-12-17T16:00:00Z");
+  const period = parseCustom("2026-12-16T16:00:00.000Z", "2026-12-17T16:00:00.000Z", "5", now);
+  assert.equal(period.value, "custom/2026-12-16T16-00Z_2026-12-17T16-00Z_5m");
+  assert.equal(customSlots(period), 288);
+  assert.ok(parseCustom("2026-12-16T16:00Z", "2026-12-17T16:00Z", "60", now));
+  for (const [start, end, every] of [
+    ["2026-12-17T16:00Z", "2026-12-16T16:00Z", "5"], // backwards
+    ["2026-12-16T16:00Z", "2026-12-16T16:00Z", "5"], // empty
+    ["2026-12-16T16:00Z", "2026-12-17T16:00Z", "7"], // not offered
+    ["2026-12-16T16:00:30Z", "2026-12-17T16:00Z", "5"], // not a whole minute
+    ["2026-12-16T16:00Z", "2026-12-18T16:00Z", "5"], // in the future
+    ["2019-12-16T16:00Z", "2026-12-17T16:00Z", "1440"], // before the camera
+    ["../x", "2026-12-17T16:00Z", "5"],
+  ]) assert.equal(parseCustom(start, end, every, now), null, `${start} ${end} ${every}`);
+  // A year at 5 minutes is far longer than the cap.
+  assert.ok(customSlots(parseCustom("2025-12-17T16:00Z", "2026-12-17T16:00Z", "5", now)) > MAX_CUSTOM_FRAMES);
+});
+
+test("a custom video takes the first photo of each interval from the start", () => {
+  const all = keys("2026-11-25T00:00:00Z", 24 * 10);
+  const period = parseCustom("2026-11-28T18:00Z", "2026-12-03T18:00Z", "1440", Date.parse("2027-01-01T00:00:00Z"));
+  assert.deepEqual(prefixesFor(period, zone), ["photos/2026/11/", "photos/2026/12/"]);
+  const photos = photosIn(period, all, zone);
+  assert.equal(photos[0], "photos/2026/11/2026-11-28T18-00-00Z.jpg");
+  assert.equal(photos.at(-1), "photos/2026/12/2026-12-03T17-55-00Z.jpg");
+  const frames = framesFor(period, photos, zone);
+  assert.equal(frames.length, 5);
+  assert.ok(frames.every((key) => key.endsWith("T18-00-00Z.jpg")), frames.join());
+  // A missing photo is replaced by the next one in that interval.
+  const hourly = parseCustom("2026-11-28T18:00Z", "2026-11-28T21:00Z", "60", Date.parse("2027-01-01T00:00:00Z"));
+  const gap = framesFor(hourly, photosIn(hourly, all.filter((key) => !key.endsWith("T19-00-00Z.jpg")), zone), zone);
+  assert.deepEqual(gap.map((key) => key.slice(-14)), ["T18-00-00Z.jpg", "T19-05-00Z.jpg", "T20-00-00Z.jpg"]);
 });

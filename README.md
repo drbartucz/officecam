@@ -96,6 +96,7 @@ Check `journalctl -u officecam -f` if the camera does not appear. The Pi stores 
   | Year or all time | the photo nearest local noon each day | about 12 seconds a year |
 
   Days and "noon" follow `OFFICECAM_TIME_ZONE` on Railway (default `America/Chicago`). A day with no photo within an hour of noon is left out of year videos rather than showing a night frame. The first preparation can take a few minutes. The prepared MP4 is cached in the bucket and rebuilt when the period gains a new frame.
+- **Custom video:** under the time-lapse, pick a start and end date and time and how often to take a frame (every 5 minutes up to once a day). It starts at the past 24 hours with a frame every 5 minutes, and shows the video's length as you change it. Choices that can't work are corrected or greyed out: times stay between the first photo and now, the end stays after the start, and an interval that gives fewer than two frames or a video over 5 minutes can't be picked. Each frame is the first photo in its interval counted from the start, so a daily video started at noon shows noon each day. Custom videos are kept in the bucket under `videos/custom/`.
 
 Longer periods only fetch the photos they use, so even an all-time video stays quick to prepare. Set a Railway usage alert and back up the bucket regularly if the photos must survive account loss or accidental deletion.
 
