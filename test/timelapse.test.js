@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePeriod, parseCustom, customSlots, MAX_CUSTOM_FRAMES, photoTime, dayRange, prefixesFor, photosIn, framesFor } from "../timelapse.js";
+import { parsePeriod, parseCustom, customSlots, MAX_CUSTOM_FRAMES, photoTime, dayRange, prefixesFor, photosIn, framesFor, prefixesBetween, stripPhotos } from "../timelapse.js";
 
 const zone = "America/Chicago";
 // Every 5 minutes from `start` (UTC) for `hours` hours, as storage keys.
@@ -101,4 +101,31 @@ test("a custom video takes the first photo of each interval from the start", () 
   const hourly = parseCustom("2026-11-28T18:00Z", "2026-11-28T21:00Z", "60", Date.parse("2027-01-01T00:00:00Z"));
   const gap = framesFor(hourly, photosIn(hourly, all.filter((key) => !key.endsWith("T19-00-00Z.jpg")), zone), zone);
   assert.deepEqual(gap.map((key) => key.slice(-14)), ["T18-00-00Z.jpg", "T19-05-00Z.jpg", "T20-00-00Z.jpg"]);
+});
+
+test("the strip's time span lists every UTC month it touches", () => {
+  assert.deepEqual(prefixesBetween(Date.parse("2026-12-16T15:00:00Z"), Date.parse("2026-12-17T15:00:00Z")), ["photos/2026/12/"]);
+  assert.deepEqual(prefixesBetween(Date.parse("2026-11-17T15:00:00Z"), Date.parse("2027-01-01T01:00:00Z")),
+    ["photos/2026/11/", "photos/2026/12/", "photos/2027/01/"]);
+});
+
+test("the hourly strip is the first photo of each of the last 24 hours", () => {
+  const all = keys("2026-12-15T00:00:00Z", 72);
+  const now = Date.parse("2026-12-17T15:52:00Z");
+  const strip = stripPhotos("hourly", all, now, zone);
+  assert.equal(strip.length, 24);
+  assert.equal(strip.at(-1), "photos/2026/12/2026-12-17T15-00-00Z.jpg");
+  assert.equal(strip[0], "photos/2026/12/2026-12-16T16-00-00Z.jpg");
+  assert.ok(strip.every((key) => key.endsWith("-00-00Z.jpg")));
+});
+
+test("the noon strip is the photo nearest local noon on each of the last 30 days", () => {
+  const all = keys("2026-11-10T00:00:00Z", 40 * 24);
+  const now = Date.parse("2026-12-17T15:52:00Z");
+  const strip = stripPhotos("noon", all, now, zone);
+  assert.equal(strip.length, 30);
+  // 9:52 AM in Chicago, so today's noon photo isn't taken yet.
+  assert.equal(strip.at(-1), "photos/2026/12/2026-12-16T18-00-00Z.jpg");
+  assert.ok(strip.every((key) => key.includes("T18-00-00Z")), "noon in Chicago is 18:00 UTC in winter");
+  assert.equal(strip[0], "photos/2026/11/2026-11-17T18-00-00Z.jpg");
 });

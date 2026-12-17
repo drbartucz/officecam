@@ -4,7 +4,7 @@ let overviewTimer;
 let videoTimer;
 let currentPeriod = "";
 let seenPhotoAt = null;
-let photos = [];
+let stripView = "hourly";
 
 async function api(url, options = {}) {
   const response = await fetch(url, { cache: "no-store", ...options });
@@ -81,6 +81,7 @@ async function updateOverview() {
     seenPhotoAt = data.lastPhotoAt;
     updateCustomBounds(data);
     if (select.value !== currentPeriod || archiveChanged) await selectPeriod();
+    if (archiveChanged) await updateStrip();
   } catch (error) { $("video-status").textContent = error.message; }
 }
 async function selectPeriod() {
@@ -92,32 +93,51 @@ async function selectPeriod() {
   $("download-video").classList.add("hidden");
   if (!currentPeriod) { $("prepare-video").disabled = true; return; }
   const data = await api(`/api/photos?period=${currentPeriod}`);
-  photos = data.photos;
   $("photo-count").textContent = `${data.count.toLocaleString()} photo${data.count === 1 ? "" : "s"}`;
   const seconds = Math.ceil(data.frames / data.fps);
   $("video-duration").textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} video`;
-  $("archive-range").textContent = periodLabel(currentPeriod).split(" · ")[0];
   $("prepare-video").disabled = !data.count;
   $("video-status").textContent = data.count ? "Prepare the video to watch these frames." : "No photos in this period.";
+  await updateVideoState();
+}
+// The photo strip: one photo an hour for the last day, or the photo nearest
+// noon for each of the last 30 days, newest first.
+async function updateStrip() {
+  const data = await api(`/api/strip?view=${stripView}`);
+  if (data.view !== stripView) return;
+  const daily = stripView === "noon";
+  const label = (at) => daily
+    ? new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(at)
+    : new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
   const grid = $("photo-grid");
   grid.replaceChildren();
-  for (const photo of photos.slice(-8).reverse()) {
+  for (const photo of data.photos.slice().reverse()) {
+    const at = new Date(photo.at);
     const link = document.createElement("a");
     link.className = "photo-card";
     link.href = `/api/photo?key=${encodeURIComponent(photo.key)}`;
     link.target = "_blank";
     link.rel = "noopener";
+    link.title = formatTime(at);
     const image = document.createElement("img");
     image.src = link.href;
-    image.alt = `Photo captured ${formatTime(new Date(photo.at))}`;
+    image.alt = `Photo captured ${formatTime(at)}`;
     image.loading = "lazy";
-    const label = document.createElement("span");
-    label.textContent = formatTime(new Date(photo.at));
-    link.append(image, label);
+    const caption = document.createElement("span");
+    caption.textContent = label(at);
+    link.append(image, caption);
     grid.append(link);
   }
-  if (!photos.length) grid.innerHTML = '<p class="muted">No photos in this period yet. The camera takes one every 5 minutes.</p>';
-  await updateVideoState();
+  if (!data.photos.length) {
+    grid.innerHTML = daily
+      ? '<p class="muted">No photos near noon in the last 30 days yet.</p>'
+      : '<p class="muted">No photos in the last 24 hours. The camera takes one every 5 minutes.</p>';
+  }
+}
+function setStripView(view) {
+  stripView = view;
+  for (const button of document.querySelectorAll(".strip-switch button")) button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  updateStrip().catch(() => {});
 }
 async function updateVideoState() {
   if (!currentPeriod) return;
@@ -148,6 +168,7 @@ async function updateVideoState() {
 async function startDashboard() {
   updateClock();
   await updateOverview();
+  await updateStrip().catch(() => {});
   await updateLive();
   clearInterval(liveTimer);
   clearInterval(overviewTimer);
@@ -165,6 +186,7 @@ $("login-form").addEventListener("submit", async (event) => {
 });
 $("logout").addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); showApp(false); });
 $("period-select").addEventListener("change", () => selectPeriod().catch((error) => { $("video-status").textContent = error.message; }));
+for (const button of document.querySelectorAll(".strip-switch button")) button.addEventListener("click", () => setStripView(button.dataset.view));
 $("prepare-video").addEventListener("click", async () => {
   try {
     await api(`/api/video?period=${currentPeriod}`, { method: "POST" });

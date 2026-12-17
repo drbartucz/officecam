@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { pipeline } from "node:stream/promises";
 import { createStorage } from "./storage.js";
-import { FPS, parsePeriod, parseCustom, customSlots, CUSTOM_INTERVALS, MAX_CUSTOM_FRAMES, prefixesFor, photosIn, framesFor, photoTime } from "./timelapse.js";
+import { FPS, parsePeriod, parseCustom, customSlots, CUSTOM_INTERVALS, MAX_CUSTOM_FRAMES, prefixesFor, photosIn, framesFor, photoTime, STRIP_VIEWS, prefixesBetween, stripPhotos } from "./timelapse.js";
 
 const password = process.env.SITE_PASSWORD;
 const sessionSecret = process.env.SESSION_SECRET;
@@ -301,6 +301,14 @@ const server = http.createServer(async (req, res) => {
       const { photos, frames } = await periodFrames(period);
       const latest = photos.slice(-8).map((key) => ({ key, at: new Date(photoTime(key)).toISOString() }));
       return json(res, 200, { count: photos.length, frames: frames.length, fps: FPS, photos: latest });
+    }
+    if (req.method === "GET" && url.pathname === "/api/strip") {
+      const view = url.searchParams.get("view") || "hourly";
+      if (!Object.hasOwn(STRIP_VIEWS, view)) return json(res, 400, { error: "Invalid view" });
+      const now = Date.now();
+      const lists = await Promise.all(prefixesBetween(now - STRIP_VIEWS[view].span, now).map(listPhotos));
+      const keys = stripPhotos(view, lists.flat(), now, timeZone);
+      return json(res, 200, { view, photos: keys.map((key) => ({ key, at: new Date(photoTime(key)).toISOString() })) });
     }
     if (req.method === "GET" && url.pathname === "/api/photo") {
       const key = url.searchParams.get("key") || "";
