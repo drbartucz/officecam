@@ -58,7 +58,12 @@
         </div>
 
         <section class="panel latest-panel" aria-labelledby="latest-title">
-          <div class="panel-head"><div><div class="eyebrow">THE ARCHIVE</div><h2 id="latest-title">Latest photos</h2></div><span id="archive-range" class="muted"></span></div>
+          <div class="panel-head"><div><div class="eyebrow">THE ARCHIVE</div><h2 id="latest-title">Recent photos</h2></div>
+            <div class="strip-switch" role="group" aria-label="Which photos to show">
+              <button type="button" data-view="hourly" aria-pressed="true">Hourly · last 24 hours</button>
+              <button type="button" data-view="noon" aria-pressed="false">Noon · last 30 days</button>
+            </div>
+          </div>
           <div id="photo-grid" class="photo-grid"><p class="muted">No photos yet. The first one will appear within 5 minutes.</p></div>
         </section>
       </section>

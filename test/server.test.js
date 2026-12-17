@@ -195,3 +195,19 @@ test("a video download cut off part way leaves the server running", async (t) =>
   assert.equal(child.exitCode, null, `server exited: ${output()}`);
   assert.equal((await fetch(`${base}/health`)).status, 200);
 });
+
+test("the photo strip shows hourly photos by default and noon photos on request", async (t) => {
+  const { base } = await startServer(t);
+  const viewer = await viewerHeaders(base);
+  assert.equal((await fetch(`${base}/api/strip`)).status, 401);
+  assert.equal((await fetch(`${base}/api/strip?view=weekly`, { headers: viewer })).status, 400);
+  const captureAt = currentSlot();
+  const upload = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": captureAt }, body: tinyJpeg });
+  assert.equal(upload.status, 200);
+  const hourly = await (await fetch(`${base}/api/strip`, { headers: viewer })).json();
+  assert.equal(hourly.view, "hourly");
+  assert.deepEqual(hourly.photos.map((photo) => photo.at), [captureAt]);
+  const noon = await (await fetch(`${base}/api/strip?view=noon`, { headers: viewer })).json();
+  assert.equal(noon.view, "noon");
+  assert.ok(Array.isArray(noon.photos));
+});

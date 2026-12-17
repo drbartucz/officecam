@@ -112,3 +112,29 @@ export function framesFor(period, photos, timeZone) {
   }
   return [...best.values()].map((item) => item.key);
 }
+
+// The photo strip under the dashboard: "hourly" is the first photo of each
+// hour over the last 24 hours, and "noon" the photo nearest local noon on each
+// of the last 30 days.
+export const STRIP_VIEWS = { hourly: { span: 24 * 3_600_000, count: 24 }, noon: { span: 30 * 24 * 3_600_000, count: 30 } };
+
+// Storage prefixes for the UTC months that [start, end] touches.
+export function prefixesBetween(start, end) {
+  const prefixes = [];
+  const at = new Date(start);
+  at.setUTCDate(1);
+  at.setUTCHours(0, 0, 0, 0);
+  while (at.getTime() <= end) {
+    const month = at.toISOString().slice(0, 7);
+    prefixes.push(`photos/${month.slice(0, 4)}/${month.slice(5, 7)}/`);
+    at.setUTCMonth(at.getUTCMonth() + 1);
+  }
+  return prefixes;
+}
+
+// The strip's photos, oldest first, from sorted keys that cover its time span.
+export function stripPhotos(view, keys, now, timeZone) {
+  const { span, count } = STRIP_VIEWS[view];
+  const recent = keys.filter((key) => { const at = photoTime(key); return at > now - span && at <= now; });
+  return framesFor({ kind: view === "hourly" ? "month" : "year" }, recent, timeZone).slice(-count);
+}
