@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -251,4 +251,45 @@ test("the photo strip shows hourly photos by default and noon photos on request"
   const noon = await (await fetch(`${base}/api/strip?view=noon`, { headers: viewer })).json();
   assert.equal(noon.view, "noon");
   assert.ok(Array.isArray(noon.photos));
+});
+
+// A real 16x16 JPEG, so ffmpeg can build a video from it.
+const realJpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgUFBcUFxsbGxsbGyAeICEhISAgICAhISEkJCQqKiokJCQhISQkKCgqKi4vLisrKisvLzIyMjw8OTlGRkhWVmf/xABLAAEBAAAAAAAAAAAAAAAAAAAABgEBAAAAAAAAAAAAAAAAAAAABhABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AIsAVCX/2Q==", "base64");
+const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
+
+test("building a custom video keeps only the five most recent", { skip: !hasFfmpeg && "ffmpeg is not installed" }, async (t) => {
+  const { base, directory } = await startServer(t);
+  const viewer = await viewerHeaders(base);
+  const end = currentSlot();
+  const times = [2, 1, 0].map((n) => new Date(Date.parse(end) - n * 300_000).toISOString());
+  for (const at of times) {
+    const upload = await fetch(`${base}/api/device/photo`, { method: "POST", headers: { ...device, "X-Captured-At": at }, body: realJpeg });
+    assert.equal(upload.status, 200);
+  }
+  // Five custom videos built earlier, the first one oldest.
+  const custom = path.join(directory, "videos", "custom");
+  for (let i = 0; i < 5; i++) {
+    const folder = path.join(custom, `old-${i}`);
+    await mkdir(folder, { recursive: true });
+    const file = path.join(folder, "2026-01-01T00-00-00Z.mp4");
+    await writeFile(file, Buffer.from("old"));
+    const when = new Date(Date.now() - (10 - i) * 3_600_000);
+    await utimes(file, when, when);
+  }
+  const query = `period=custom&start=${times[0]}&end=${new Date(Date.parse(end) + 300_000).toISOString()}&every=5`;
+  assert.equal((await fetch(`${base}/api/video?${query}`, { method: "POST", headers: viewer })).status, 202);
+  let state;
+  for (let i = 0; i < 100; i++) {
+    state = await (await fetch(`${base}/api/video/status?${query}`, { headers: viewer })).json();
+    if (state.state !== "building") break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(state.state, "ready", JSON.stringify(state));
+  const kept = [];
+  for (const folder of await readdir(custom)) {
+    for (const file of await readdir(path.join(custom, folder))) kept.push(folder);
+  }
+  assert.equal(kept.length, 5);
+  assert.ok(!kept.includes("old-0"), kept.join());
+  assert.ok(kept.some((folder) => folder.endsWith("_5m")), kept.join());
 });

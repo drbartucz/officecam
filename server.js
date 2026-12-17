@@ -177,6 +177,7 @@ async function createVideo(key, photos) {
     const prefix = key.slice(0, key.lastIndexOf("/") + 1);
     const older = (await storage.list(prefix)).keys.filter((item) => item !== key);
     await Promise.all(older.map((item) => storage.delete(item)));
+    if (key.startsWith("videos/custom/")) await pruneCustomVideos();
   } catch (error) {
     child.kill();
     child.stdin.destroy();
@@ -185,6 +186,13 @@ async function createVideo(key, photos) {
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+}
+// Only the most recently built custom videos are kept; others can be rebuilt.
+const KEEP_CUSTOM_VIDEOS = 5;
+async function pruneCustomVideos() {
+  const { keys, times } = await storage.list("videos/custom/");
+  const old = keys.filter((key) => key.endsWith(".mp4")).sort((a, b) => times[b] - times[a]).slice(KEEP_CUSTOM_VIDEOS);
+  await Promise.all(old.map((key) => storage.delete(key)));
 }
 function startVideo(period, res) {
   if (tooLong(period)) return json(res, 400, { error: "That video would be too long. Choose a shorter span or a longer interval." });
