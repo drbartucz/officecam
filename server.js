@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { pipeline } from "node:stream/promises";
 import { createStorage } from "./storage.js";
-import { FPS, parsePeriod, prefixesFor, photosIn, framesFor, photoTime, STRIP_VIEWS, prefixesBetween, stripPhotos } from "./timelapse.js";
+import { FPS, parsePeriod, parseCustom, customSlots, CUSTOM_INTERVALS, MAX_CUSTOM_FRAMES, prefixesFor, photosIn, framesFor, photoTime, STRIP_VIEWS, prefixesBetween, stripPhotos } from "./timelapse.js";
 
 const password = process.env.SITE_PASSWORD;
 const sessionSecret = process.env.SESSION_SECRET;
@@ -71,8 +71,16 @@ async function body(req, limit) {
 }
 function jpeg(bytes) { return bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9; }
 function periodFromQuery(url) {
-  return parsePeriod(url.searchParams.get("period") || "");
+  const value = url.searchParams.get("period") || "";
+  if (value === "custom") {
+    const { start, end, every } = Object.fromEntries(url.searchParams);
+    return parseCustom(start, end, every);
+  }
+  return parsePeriod(value);
 }
+const queryFor = (period) => period.query || `period=${period.value}`;
+// A custom period too long to build quickly, checked before any photos are listed.
+const tooLong = (period) => period.kind === "custom" && customSlots(period) > MAX_CUSTOM_FRAMES;
 function keyForCapture(iso) {
   const date = new Date(iso);
   if (!Number.isFinite(date.valueOf()) || date.toISOString() !== iso || date.getUTCSeconds() || date.getUTCMilliseconds()) return null;
@@ -108,6 +116,12 @@ async function periodFrames(period) {
   const photos = await periodPhotos(period);
   return { photos, frames: framesFor(period, photos, timeZone) };
 }
+async function firstPhotoAt(months) {
+  const oldest = months.at(-1);
+  if (!oldest) return null;
+  const keys = await listPhotos(`photos/${oldest.slice(0, 4)}/${oldest.slice(5, 7)}/`);
+  return keys.length ? new Date(photoTime(keys[0])).toISOString() : null;
+}
 async function availableMonths() {
   const years = (await storage.list("photos/", "/")).prefixes;
   const months = (await Promise.all(years.map((year) => storage.list(year, "/")))).flatMap((result) => result.prefixes);
@@ -120,10 +134,11 @@ function videoKey(period, lastFrame) {
   return `videos/${period.value}/${stamp}.mp4`;
 }
 async function videoState(period) {
+  if (tooLong(period)) return { state: "too_long", frames: customSlots(period) };
   const { frames } = await periodFrames(period);
   if (!frames.length) return { state: "empty", frames: 0 };
   const key = videoKey(period, frames.at(-1));
-  if (await storage.exists(key)) return { state: "ready", frames: frames.length, url: `/api/video/file?period=${period.value}` };
+  if (await storage.exists(key)) return { state: "ready", frames: frames.length, url: `/api/video/file?${queryFor(period)}` };
   const job = jobs.get(key);
   if (job) return { state: job.state, frames: frames.length, error: job.error };
   return { state: "needed", frames: frames.length };
@@ -162,6 +177,7 @@ async function createVideo(key, photos) {
     const prefix = key.slice(0, key.lastIndexOf("/") + 1);
     const older = (await storage.list(prefix)).keys.filter((item) => item !== key);
     await Promise.all(older.map((item) => storage.delete(item)));
+    if (key.startsWith("videos/custom/")) await pruneCustomVideos();
   } catch (error) {
     child.kill();
     child.stdin.destroy();
@@ -171,7 +187,15 @@ async function createVideo(key, photos) {
     await rm(folder, { recursive: true, force: true });
   }
 }
+// Only the most recently built custom videos are kept; others can be rebuilt.
+const KEEP_CUSTOM_VIDEOS = 5;
+async function pruneCustomVideos() {
+  const { keys, times } = await storage.list("videos/custom/");
+  const old = keys.filter((key) => key.endsWith(".mp4")).sort((a, b) => times[b] - times[a]).slice(KEEP_CUSTOM_VIDEOS);
+  await Promise.all(old.map((key) => storage.delete(key)));
+}
 function startVideo(period, res) {
+  if (tooLong(period)) return json(res, 400, { error: "That video would be too long. Choose a shorter span or a longer interval." });
   periodFrames(period).then(async ({ frames }) => {
     if (!frames.length) return json(res, 404, { error: "No photos yet" });
     const key = videoKey(period, frames.at(-1));
@@ -273,11 +297,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/overview") {
       const months = await availableMonths();
-      return json(res, 200, { months, timeZone, lastPhotoAt, liveAt: liveAt ? new Date(liveAt).toISOString() : null });
+      return json(res, 200, {
+        months, timeZone, lastPhotoAt, liveAt: liveAt ? new Date(liveAt).toISOString() : null,
+        firstPhotoAt: await firstPhotoAt(months), fps: FPS, custom: { intervals: CUSTOM_INTERVALS, maxFrames: MAX_CUSTOM_FRAMES },
+      });
     }
     if (req.method === "GET" && url.pathname === "/api/photos") {
       const period = periodFromQuery(url);
       if (!period) return json(res, 400, { error: "Invalid period" });
+      if (tooLong(period)) return json(res, 200, { count: null, frames: customSlots(period), fps: FPS, photos: [], tooLong: true });
       const { photos, frames } = await periodFrames(period);
       const latest = photos.slice(-8).map((key) => ({ key, at: new Date(photoTime(key)).toISOString() }));
       return json(res, 200, { count: photos.length, frames: frames.length, fps: FPS, photos: latest });
@@ -308,6 +336,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/video/file" && req.method === "GET") {
       const period = periodFromQuery(url);
       if (!period) return json(res, 400, { error: "Invalid period" });
+      if (tooLong(period)) return text(res, 404, "No such video");
       const { frames } = await periodFrames(period);
       if (!frames.length) return text(res, 404, "No photos");
       return await sendObject(req, res, videoKey(period, frames.at(-1)), "video/mp4");

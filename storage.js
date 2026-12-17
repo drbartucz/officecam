@@ -54,16 +54,18 @@ export async function createStorage() {
     async list(prefix, delimiter = "") {
       const keys = [];
       const prefixes = [];
+      const times = {};
       let token;
       do {
         const page = await client.send(new ListObjectsV2Command({
           Bucket: bucket, Prefix: prefix, Delimiter: delimiter || undefined, ContinuationToken: token,
         }));
         keys.push(...(page.Contents || []).map((item) => item.Key));
+        for (const item of page.Contents || []) times[item.Key] = item.LastModified?.valueOf() || 0;
         prefixes.push(...(page.CommonPrefixes || []).map((item) => item.Prefix));
         token = page.NextContinuationToken;
       } while (token);
-      return { keys, prefixes };
+      return { keys, prefixes, times };
     },
   };
 }
@@ -110,6 +112,7 @@ function localStorage(root) {
     async list(prefix, delimiter = "") {
       const keys = [];
       const prefixes = new Set();
+      const times = {};
       async function walk(dir, relative = "") {
         let entries;
         try { entries = await readdir(dir, { withFileTypes: true }); }
@@ -121,12 +124,12 @@ function localStorage(root) {
             const rest = key.slice(prefix.length);
             const at = delimiter ? rest.indexOf(delimiter) : -1;
             if (at >= 0) prefixes.add(prefix + rest.slice(0, at + 1));
-            else keys.push(key);
+            else { keys.push(key); times[key] = (await stat(path.join(dir, entry.name))).mtimeMs; }
           }
         }
       }
       await walk(root);
-      return { keys: keys.sort(), prefixes: [...prefixes].sort() };
+      return { keys: keys.sort(), prefixes: [...prefixes].sort(), times };
     },
   };
 }

@@ -71,6 +71,17 @@ export function dayRange(date, timeZone) {
 // Storage prefixes that hold a period's photos. Photos are filed by UTC month,
 // so a local day can need two months.
 export function prefixesFor(period, timeZone) {
+  if (period.kind === "custom") {
+    const months = [];
+    const first = new Date(period.start);
+    for (let at = Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1); at < period.end; ) {
+      const iso = new Date(at).toISOString();
+      months.push(`photos/${iso.slice(0, 4)}/${iso.slice(5, 7)}/`);
+      const next = new Date(at);
+      at = Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1);
+    }
+    return months;
+  }
   if (period.kind === "all") return ["photos/"];
   if (period.kind === "year") return [`photos/${period.value}/`];
   if (period.kind === "month") return [`photos/${period.value.slice(0, 4)}/${period.value.slice(5, 7)}/`];
@@ -82,6 +93,7 @@ export function prefixesFor(period, timeZone) {
 // The period's photos from sorted storage keys (a day's keys may include
 // photos from neighbouring days in the same UTC months).
 export function photosIn(period, keys, timeZone) {
+  if (period.kind === "custom") return keys.filter((key) => { const at = photoTime(key); return at >= period.start && at < period.end; });
   if (period.kind !== "day") return keys;
   const [start, end] = dayRange(period.value, timeZone);
   return keys.filter((key) => { const at = photoTime(key); return at >= start && at < end; });
@@ -90,6 +102,19 @@ export function photosIn(period, keys, timeZone) {
 // The photos, in order, that become video frames.
 export function framesFor(period, photos, timeZone) {
   if (period.kind === "day") return photos;
+  if (period.kind === "custom") {
+    // The first photo in each interval, counted from the start, so a daily
+    // video started at noon shows noon each day. An interval with no photo
+    // (camera off) is skipped.
+    const frames = [];
+    let slot = -1;
+    const size = period.every * 60_000;
+    for (const key of photos) {
+      const at = Math.floor((photoTime(key) - period.start) / size);
+      if (at !== slot) { frames.push(key); slot = at; }
+    }
+    return frames;
+  }
   if (period.kind === "month") {
     // The first photo of each hour.
     const frames = [];
@@ -111,6 +136,40 @@ export function framesFor(period, photos, timeZone) {
     if (!current || distance < current.distance) best.set(date, { key, distance });
   }
   return [...best.values()].map((item) => item.key);
+}
+
+// Custom videos: any span of time, one frame per chosen interval.
+// Intervals a viewer can pick, in minutes. The camera takes a photo every 5.
+export const CUSTOM_INTERVALS = [5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 720, 1440];
+// The longest custom video, so one request can't tie the server up for hours.
+export const MAX_CUSTOM_FRAMES = 5 * 60 * FPS;
+
+// "2026-12-09T14:05Z" (or with seconds) on a whole minute -> milliseconds, else null.
+function wholeMinute(value) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:00(\.000)?)?Z$/.test(value || "")) return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+}
+function stampOf(ms) { const iso = new Date(ms).toISOString(); return `${iso.slice(0, 13)}-${iso.slice(14, 16)}Z`; }
+
+// A custom period from query values, or null. Its value names the video's
+// folder in the bucket, so the same choices reuse the same video.
+export function parseCustom(start, end, every, now = Date.now()) {
+  const from = wholeMinute(start);
+  const to = wholeMinute(end);
+  const minutes = Number(every);
+  if (from === null || to === null || !CUSTOM_INTERVALS.includes(minutes)) return null;
+  if (from < Date.UTC(2020, 0, 1) || to <= from || to > now + 300_000) return null;
+  return {
+    kind: "custom", start: from, end: to, every: minutes,
+    value: `custom/${stampOf(from)}_${stampOf(to)}_${minutes}m`,
+    query: `period=custom&start=${new Date(from).toISOString()}&end=${new Date(to).toISOString()}&every=${minutes}`,
+  };
+}
+
+// The most frames a custom period can have: one per interval.
+export function customSlots(period) {
+  return Math.ceil((period.end - period.start) / (period.every * 60_000));
 }
 
 // The photo strip under the dashboard: "hourly" is the first photo of each
